@@ -1,0 +1,20 @@
+## Interface: 16001, 11509, 120105
+
+## Title: Forever Minimap Button
+## Notes: Collects minimap buttons with persistent manual and automatic icon sorting
+## Version: 1.0.0
+## X-Curse-Project-ID: 1833553
+
+## Category: User Interface
+## IconTexture: Interface\AddOns\ForeverMinimapButton\Media\MenuKey.tga
+## OptionalDeps: ElvUI, Tukui, Blizzard_Minimap
+## SavedVariables: ForeverMinimapButtonDB
+
+Core.lua
+Sorter.lua
+Collector.lua
+Layout.lua
+MainButton.lua
+SortManager.lua
+Settings.lua
+SlashCommands.lua
