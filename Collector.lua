@@ -1,10 +1,13 @@
 local _, FMB = ...;
 
 local gmatch = _G.gmatch;
+local rawget = _G.rawget;
+local sort = _G.sort;
 local strfind = _G.strfind;
 local strlower = _G.strlower;
 local strmatch = _G.strmatch;
 local tinsert = _G.tinsert;
+local tremove = _G.tremove;
 local hooksecurefunc = _G.hooksecurefunc;
 local issecurevariable = _G.issecurevariable;
 local executeAfter = _G.C_Timer.After;
@@ -17,8 +20,9 @@ local SetScale = _G.UIParent.SetScale;
 local Collector = {};
 FMB.Collector = Collector;
 
-local collectedMap = {}; -- [button] = { id = string, button = frame, shown = bool }
+local collectedMap = {}; -- [button] = entry
 local collectedList = {}; -- array of entry tables
+local hookedButtons = {}; -- [button] = true so hooks are never duplicated across release/re-collect cycles
 
 local function doNothing () end
 
@@ -77,18 +81,63 @@ local function onButtonVisibilityChanged (button)
   end
 end
 
-local function onButtonLeave ()
+local function onButtonLeave (self)
+  if (not self or collectedMap[self] == nil) then
+    return;
+  end
+
   if (FMB.MainButton and FMB.MainButton.CheckAutoClose) then
     FMB.MainButton:CheckAutoClose();
   end
 end
 
-local function captureButton (button, id)
+local function snapshotButtonState (button)
+  local points = {};
+  local numPoints = (type(button.GetNumPoints) == "function") and button:GetNumPoints() or 0;
+  for i = 1, numPoints do
+    local point, relativeTo, relativePoint, x, y = button:GetPoint(i);
+    if (point) then
+      tinsert(points, { point, relativeTo, relativePoint, x, y });
+    end
+  end
+
+  local onDragStart = nil;
+  local onDragStop = nil;
+  if (type(button.HasScript) == "function") then
+    if (button:HasScript("OnDragStart") and type(button.GetScript) == "function") then
+      onDragStart = button:GetScript("OnDragStart");
+    end
+    if (button:HasScript("OnDragStop") and type(button.GetScript) == "function") then
+      onDragStop = button:GetScript("OnDragStop");
+    end
+  elseif (type(button.GetScript) == "function") then
+    onDragStart = button:GetScript("OnDragStart");
+    onDragStop = button:GetScript("OnDragStop");
+  end
+
+  return {
+    parent = (type(button.GetParent) == "function") and button:GetParent() or Minimap,
+    strata = (type(button.GetFrameStrata) == "function") and button:GetFrameStrata() or nil,
+    frameLevel = (type(button.GetFrameLevel) == "function") and button:GetFrameLevel() or nil,
+    scale = (type(button.GetScale) == "function") and button:GetScale() or 1,
+    ignoreParentScale = (type(button.IsIgnoringParentScale) == "function") and button:IsIgnoringParentScale() or false,
+    onDragStart = onDragStart,
+    onDragStop = onDragStop,
+    points = points,
+    origClearAllPoints = rawget(button, "ClearAllPoints"),
+    origSetPoint = rawget(button, "SetPoint"),
+    origSetParent = rawget(button, "SetParent"),
+    origSetScale = rawget(button, "SetScale"),
+  };
+end
+
+local function captureButton (button, id, libDBIconName)
   local drawer = getDrawer();
   if (not drawer or collectedMap[button] ~= nil) then
     return false;
   end
 
+  local original = snapshotButtonState(button);
   local scale = (FMB.db and FMB.db.buttonScale) or 1.0;
 
   button:SetParent(drawer);
@@ -107,14 +156,20 @@ local function captureButton (button, id)
   button:SetIgnoreParentScale(false);
   SetScale(button, scale);
 
-  if (type(button.Show) == "function") then
-    hooksecurefunc(button, "Show", onButtonVisibilityChanged);
-  end
-  if (type(button.Hide) == "function") then
-    hooksecurefunc(button, "Hide", onButtonVisibilityChanged);
-  end
-  if (type(button.SetShown) == "function") then
-    hooksecurefunc(button, "SetShown", onButtonVisibilityChanged);
+  if (not hookedButtons[button]) then
+    hookedButtons[button] = true;
+    if (type(button.Show) == "function") then
+      hooksecurefunc(button, "Show", onButtonVisibilityChanged);
+    end
+    if (type(button.Hide) == "function") then
+      hooksecurefunc(button, "Hide", onButtonVisibilityChanged);
+    end
+    if (type(button.SetShown) == "function") then
+      hooksecurefunc(button, "SetShown", onButtonVisibilityChanged);
+    end
+    if (type(button.HookScript) == "function") then
+      button:HookScript("OnLeave", onButtonLeave);
+    end
   end
 
   -- Prevent addons from moving or reparenting their minimap buttons on OnUpdate
@@ -122,10 +177,6 @@ local function captureButton (button, id)
   button.SetPoint = doNothing;
   button.SetParent = doNothing;
   button.SetScale = doNothing;
-
-  if (type(button.HookScript) == "function") then
-    button:HookScript("OnLeave", onButtonLeave);
-  end
 
   local texture, texCoords = FMB:GetButtonTexture(button);
   local entry = {
@@ -135,6 +186,8 @@ local function captureButton (button, id)
     shown = button:IsShown(),
     texture = texture,
     texCoords = texCoords,
+    original = original,
+    libDBIconName = libDBIconName,
   };
 
   collectedMap[button] = entry;
@@ -151,7 +204,7 @@ local function getLibDBIcon ()
   return _G.LibStub and _G.LibStub:GetLibrary("LibDBIcon-1.0", true);
 end
 
-local function collectLibButton (button, fallbackId)
+local function collectLibButton (button, fallbackId, libDBIconName)
   if (not isValidFrame(button) or collectedMap[button] ~= nil) then
     return false;
   end
@@ -161,7 +214,7 @@ local function collectLibButton (button, fallbackId)
     return false;
   end
 
-  return captureButton(button, id);
+  return captureButton(button, id, libDBIconName);
 end
 
 local function collectLibDBIconButtons ()
@@ -173,7 +226,7 @@ local function collectLibDBIconButtons ()
   local added = 0;
   for _, buttonName in ipairs(LibDBIcon:GetButtonList()) do
     local button = LibDBIcon:GetMinimapButton(buttonName);
-    if (collectLibButton(button, "LDBI:" .. tostring(buttonName))) then
+    if (collectLibButton(button, "LDBI:" .. tostring(buttonName), buttonName)) then
       added = added + 1;
     end
   end
@@ -451,27 +504,243 @@ function Collector:RemoveFromWhitelist (buttonPath)
   return false;
 end
 
+local function findCollectedEntry (target)
+  if (not target or target == "") then
+    return nil, nil;
+  end
+
+  local lowerTarget = strlower(target);
+  for index, entry in ipairs(collectedList) do
+    if (entry.id == target) then
+      return entry, index;
+    end
+  end
+
+  for index, entry in ipairs(collectedList) do
+    if (strlower(entry.id or "") == lowerTarget or strlower(entry.name or "") == lowerTarget) then
+      return entry, index;
+    end
+  end
+
+  return nil, nil;
+end
+
+local function resolveButtonById (id)
+  if (type(id) ~= "string" or id == "") then
+    return nil;
+  end
+
+  local direct = getButtonByPath(id);
+  if (isValidFrame(direct)) then
+    return direct;
+  end
+
+  local ldbiName = strmatch(id, "^LDBI:(.+)$") or strmatch(id, "^LibDBIcon10_(.+)$");
+  if (ldbiName) then
+    local LibDBIcon = getLibDBIcon();
+    if (LibDBIcon and type(LibDBIcon.GetMinimapButton) == "function") then
+      local btn = LibDBIcon:GetMinimapButton(ldbiName);
+      if (isValidFrame(btn)) then
+        return btn;
+      end
+    end
+  end
+
+  local lmbKey = strmatch(id, "^LMB:(.+)$");
+  if (lmbKey) then
+    local LibMapButton = _G.LibStub and _G.LibStub:GetLibrary("LibMapButton-1.1", true);
+    if (LibMapButton and type(LibMapButton.buttons) == "table") then
+      local btn = LibMapButton.buttons[lmbKey] or LibMapButton.buttons[tonumber(lmbKey)];
+      if (isValidFrame(btn)) then
+        return btn;
+      end
+    end
+  end
+
+  return nil;
+end
+
+function Collector:ReleaseButton (target)
+  local entry, listIdx = findCollectedEntry(target);
+  if (not entry) then
+    return false, nil;
+  end
+
+  local button = entry.button;
+  local orig = entry.original or {};
+  local drawer = getDrawer();
+
+  if (FMB.db) then
+    FMB.db.blacklist[entry.id] = true;
+    FMB.db.whitelist[entry.id] = nil;
+  end
+
+  collectedMap[button] = nil;
+  tremove(collectedList, listIdx);
+
+  -- Restore overridden widget methods before touching parent/points/scale
+  button.ClearAllPoints = orig.origClearAllPoints;
+  button.SetPoint = orig.origSetPoint;
+  button.SetParent = orig.origSetParent;
+  button.SetScale = orig.origSetScale;
+
+  local restoreParent = orig.parent;
+  if (not isValidFrame(restoreParent) or restoreParent == drawer) then
+    restoreParent = Minimap;
+  end
+  if (restoreParent and type(button.SetParent) == "function") then
+    button:SetParent(restoreParent);
+  end
+
+  if (orig.strata and type(button.SetFrameStrata) == "function") then
+    button:SetFrameStrata(orig.strata);
+  end
+  if (orig.frameLevel and type(button.SetFrameLevel) == "function") then
+    button:SetFrameLevel(orig.frameLevel);
+  end
+  if (type(button.SetIgnoreParentScale) == "function") then
+    button:SetIgnoreParentScale(orig.ignoreParentScale == true);
+  end
+  if (orig.scale and orig.scale > 0 and type(button.SetScale) == "function") then
+    button:SetScale(orig.scale);
+  end
+
+  if (type(button.HasScript) == "function") then
+    if (button:HasScript("OnDragStart")) then
+      button:SetScript("OnDragStart", orig.onDragStart);
+    end
+    if (button:HasScript("OnDragStop")) then
+      button:SetScript("OnDragStop", orig.onDragStop);
+    end
+  elseif (type(button.SetScript) == "function") then
+    button:SetScript("OnDragStart", orig.onDragStart);
+    button:SetScript("OnDragStop", orig.onDragStop);
+  end
+
+  if (type(button.ClearAllPoints) == "function" and type(button.SetPoint) == "function") then
+    button:ClearAllPoints();
+    if (orig.points and #orig.points > 0) then
+      for _, pt in ipairs(orig.points) do
+        button:SetPoint(pt[1], pt[2], pt[3], pt[4], pt[5]);
+      end
+    elseif (Minimap) then
+      button:SetPoint("TOPLEFT", Minimap, "TOPLEFT", 0, 0);
+    end
+  end
+
+  local ldbiName = entry.libDBIconName or strmatch(entry.id, "^LDBI:(.+)$") or strmatch(entry.id, "^LibDBIcon10_(.+)$");
+  if (ldbiName) then
+    local LibDBIcon = getLibDBIcon();
+    if (LibDBIcon and type(LibDBIcon.Refresh) == "function") then
+      pcall(LibDBIcon.Refresh, LibDBIcon, ldbiName);
+    end
+  end
+
+  if (FMB.Layout and FMB.Layout.Update) then
+    FMB.Layout:Update();
+  end
+  if (FMB.SortManager and FMB.SortManager.Refresh) then
+    FMB.SortManager:Refresh();
+  end
+
+  return true, entry;
+end
+
 function Collector:AddToBlacklist (buttonPath)
   if (not FMB.db or not buttonPath or buttonPath == "") then
-    return false;
+    return false, false, nil;
+  end
+
+  local ok, entry = self:ReleaseButton(buttonPath);
+  if (ok and entry) then
+    return true, true, entry.name;
   end
 
   FMB.db.blacklist[buttonPath] = true;
   FMB.db.whitelist[buttonPath] = nil;
-  return true;
+  if (FMB.SortManager and FMB.SortManager.Refresh) then
+    FMB.SortManager:Refresh();
+  end
+  return true, false, buttonPath;
 end
 
 function Collector:RemoveFromBlacklist (buttonPath)
-  if (not FMB.db or not buttonPath) then
-    return false;
+  if (not FMB.db or type(FMB.db.blacklist) ~= "table" or not buttonPath or buttonPath == "") then
+    return false, nil;
   end
 
+  local matchedKey = nil;
   if (FMB.db.blacklist[buttonPath]) then
-    FMB.db.blacklist[buttonPath] = nil;
-    return true;
+    matchedKey = buttonPath;
+  else
+    local lowerTarget = strlower(buttonPath);
+    for key, enabled in pairs(FMB.db.blacklist) do
+      if (enabled == true) then
+        if (strlower(key) == lowerTarget) then
+          matchedKey = key;
+          break;
+        end
+        local btn = resolveButtonById(key);
+        if (strlower(FMB:GetFriendlyName(btn, key)) == lowerTarget) then
+          matchedKey = key;
+          break;
+        end
+      end
+    end
   end
 
-  return false;
+  if (not matchedKey) then
+    return false, nil;
+  end
+
+  FMB.db.blacklist[matchedKey] = nil;
+  self:Scan();
+
+  local btn = resolveButtonById(matchedKey);
+  if (btn and not self:IsButtonCollected(btn)) then
+    self:AddToWhitelist(matchedKey);
+  end
+
+  if (FMB.Layout and FMB.Layout.Update) then
+    FMB.Layout:Update();
+  end
+  if (FMB.SortManager and FMB.SortManager.Refresh) then
+    FMB.SortManager:Refresh();
+  end
+
+  return true, matchedKey;
+end
+
+function Collector:GetRemovedEntries ()
+  local results = {};
+  if (not FMB.db or type(FMB.db.blacklist) ~= "table") then
+    return results;
+  end
+
+  for id, enabled in pairs(FMB.db.blacklist) do
+    if (enabled == true) then
+      local btn = resolveButtonById(id);
+      local texture, texCoords = FMB:GetButtonTexture(btn);
+      tinsert(results, {
+        id = id,
+        name = FMB:GetFriendlyName(btn, id),
+        texture = texture,
+        texCoords = texCoords,
+        loaded = (btn ~= nil),
+      });
+    end
+  end
+
+  sort(results, function (a, b)
+    local an = strlower(a.name or a.id or "");
+    local bn = strlower(b.name or b.id or "");
+    if (an ~= bn) then
+      return an < bn;
+    end
+    return (a.id or "") < (b.id or "");
+  end);
+
+  return results;
 end
 
 --##############################################################################
@@ -486,7 +755,7 @@ local function hookLibDBIcon ()
 
   LibDBIcon.RegisterCallback(FMB.ADDON_NAME, "LibDBIcon_IconCreated", function (_, button, buttonName)
     local fallbackId = buttonName and ("LDBI:" .. tostring(buttonName)) or nil;
-    if (collectLibButton(button, fallbackId)) then
+    if (collectLibButton(button, fallbackId, buttonName)) then
       if (FMB.Layout and FMB.Layout.Update) then
         FMB.Layout:Update();
       end

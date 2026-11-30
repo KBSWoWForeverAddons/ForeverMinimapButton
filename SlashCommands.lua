@@ -12,8 +12,8 @@ local function printHelp ()
   print("  |cffffff00/fmb list|r - List collected, included, and ignored buttons");
   print("  |cffffff00/fmb include <name>|r - Manually include a minimap button");
   print("  |cffffff00/fmb uninclude <name>|r - Remove a button from include list");
-  print("  |cffffff00/fmb ignore <name>|r - Ignore a minimap button (/reload to restore)");
-  print("  |cffffff00/fmb unignore <name>|r - Stop ignoring a minimap button");
+  print("  |cffffff00/fmb remove <name>|r - Remove a button and keep it stuck to the minimap (alias: ignore)");
+  print("  |cffffff00/fmb restore <name>|r - Pull a removed button back into the drawer (alias: unignore)");
   print("  |cffffff00/fmb reset|r - Reset main button to screen center");
 end
 
@@ -39,7 +39,7 @@ local function handleList ()
   end
 
   if (FMB.db and next(FMB.db.blacklist) ~= nil) then
-    FMB:Print("Ignored buttons:");
+    FMB:Print("Kept on minimap (removed):");
     for name in pairs(FMB.db.blacklist) do
       print("  " .. tostring(name));
     end
@@ -90,25 +90,29 @@ end
 
 local function handleIgnore (target)
   if (not target or target == "") then
-    FMB:Print("Usage: /fmb ignore <frameName>");
+    FMB:Print("Usage: /fmb remove <buttonName or frameName>");
     return;
   end
 
-  FMB.Collector:AddToBlacklist(target);
-  FMB:Print("Ignored \"" .. target .. "\". Run /reload to restore it to the minimap.");
+  local ok, releasedLive, label = FMB.Collector:AddToBlacklist(target);
+  if (ok and releasedLive) then
+    FMB:Print("Returned \"" .. tostring(label) .. "\" to the minimap.");
+  elseif (ok) then
+    FMB:Print("Marked \"" .. tostring(label) .. "\" to stay on the minimap.");
+  end
 end
 
 local function handleUnignore (target)
   if (not target or target == "") then
-    FMB:Print("Usage: /fmb unignore <frameName>");
+    FMB:Print("Usage: /fmb restore <buttonName or frameName>");
     return;
   end
 
-  if (FMB.Collector:RemoveFromBlacklist(target)) then
-    FMB.Collector:Scan();
-    FMB:Print("Stopped ignoring \"" .. target .. "\".");
+  local ok, matchedKey = FMB.Collector:RemoveFromBlacklist(target);
+  if (ok) then
+    FMB:Print("Restored \"" .. tostring(matchedKey) .. "\" back to Forever Minimap Button.");
   else
-    FMB:Print("\"" .. target .. "\" is not currently ignored.");
+    FMB:Print("\"" .. target .. "\" is not currently kept on the minimap.");
   end
 end
 
@@ -141,9 +145,9 @@ local function slashHandler (msg)
     handleInclude(arg);
   elseif (cmd == "uninclude") then
     handleUninclude(arg);
-  elseif (cmd == "ignore") then
+  elseif (cmd == "ignore" or cmd == "remove") then
     handleIgnore(arg);
-  elseif (cmd == "unignore") then
+  elseif (cmd == "unignore" or cmd == "restore") then
     handleUnignore(arg);
   elseif (cmd == "reset") then
     if (FMB.MainButton) then

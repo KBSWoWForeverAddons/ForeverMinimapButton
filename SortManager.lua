@@ -4,6 +4,8 @@ local CreateFrame = _G.CreateFrame;
 local UIParent = _G.UIParent;
 local GameTooltip = _G.GameTooltip;
 local GetCursorPosition = _G.GetCursorPosition;
+local IsShiftKeyDown = _G.IsShiftKeyDown;
+local max = _G.max or math.max;
 local tinsert = _G.tinsert;
 
 local SortManager = {};
@@ -189,6 +191,7 @@ local function createOverlayTile (index)
       GameTooltip:AddLine("(Currently hidden - empty slot reserved)", 0.75, 0.75, 0.75);
     end
     GameTooltip:AddLine("Drag onto another slot to reorder", 0.35, 0.85, 1.0);
+    GameTooltip:AddLine("Shift+Right-Click to keep on minimap", 1.0, 0.78, 0.25);
     GameTooltip:AddLine("Right-click to exit Reorder Mode", 0.65, 0.65, 0.65);
     GameTooltip:Show();
   end);
@@ -201,7 +204,15 @@ local function createOverlayTile (index)
 
   tile:SetScript("OnMouseDown", function (self, button)
     if (button == "RightButton") then
-      SortManager:SetReorderMode(false);
+      if (IsShiftKeyDown and IsShiftKeyDown() and self.slotEntry and FMB.Collector) then
+        local name = self.slotEntry.name;
+        local ok, releasedLive = FMB.Collector:AddToBlacklist(self.slotEntry.id);
+        if (ok and releasedLive) then
+          FMB:Print("Returned \"" .. name .. "\" to the minimap.");
+        end
+      else
+        SortManager:SetReorderMode(false);
+      end
     end
   end);
 
@@ -330,6 +341,8 @@ end
 
 local windowFrame = nil;
 local rowPool = {};
+local removedRowPool = {};
+local removedHeader = nil;
 local modeLabel = nil;
 local emptySlotsCheck = nil;
 local scrollChild = nil;
@@ -365,9 +378,20 @@ local function createRow (index)
   row.icon = icon;
 
   local ignoreBtn = CreateFrame("Button", nil, row, "UIPanelButtonTemplate");
-  ignoreBtn:SetSize(50, 22);
+  ignoreBtn:SetSize(58, 22);
   ignoreBtn:SetPoint("RIGHT", row, "RIGHT", -6, 0);
-  ignoreBtn:SetText("Ignore");
+  ignoreBtn:SetText("Remove");
+  ignoreBtn:SetScript("OnEnter", function (self)
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT");
+    GameTooltip:SetText("Keep on Minimap", 1, 1, 1);
+    GameTooltip:AddLine("Removes this button from the drawer and attaches it back to the minimap.", 0.85, 0.85, 0.85, true);
+    GameTooltip:Show();
+  end);
+  ignoreBtn:SetScript("OnLeave", function (self)
+    if (GameTooltip:IsOwned(self)) then
+      GameTooltip:Hide();
+    end
+  end);
   row.ignoreBtn = ignoreBtn;
 
   local downBtn = CreateFrame("Button", nil, row, "UIPanelButtonTemplate");
@@ -402,6 +426,63 @@ local function createRow (index)
     else
       GameTooltip:AddLine("Status: Visible", 0.35, 0.90, 0.45);
     end
+    GameTooltip:Show();
+  end);
+
+  row:SetScript("OnLeave", function (self)
+    if (GameTooltip:IsOwned(self)) then
+      GameTooltip:Hide();
+    end
+  end);
+
+  return row;
+end
+
+local function createRemovedRow ()
+  local row = CreateFrame("Frame", nil, scrollChild, backdropTemplate);
+  row:SetHeight(30);
+  row:SetBackdrop({
+    bgFile = "Interface/Buttons/WHITE8x8",
+  });
+
+  local icon = row:CreateTexture(nil, "ARTWORK");
+  icon:SetSize(20, 20);
+  icon:SetPoint("LEFT", row, "LEFT", 40, 0);
+  row.icon = icon;
+
+  local collectBtn = CreateFrame("Button", nil, row, "UIPanelButtonTemplate");
+  collectBtn:SetSize(58, 22);
+  collectBtn:SetPoint("RIGHT", row, "RIGHT", -6, 0);
+  collectBtn:SetText("Collect");
+  collectBtn:SetScript("OnEnter", function (self)
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT");
+    GameTooltip:SetText("Collect into Drawer", 1, 1, 1);
+    GameTooltip:AddLine("Moves this button back inside Forever Minimap Button.", 0.85, 0.85, 0.85, true);
+    GameTooltip:Show();
+  end);
+  collectBtn:SetScript("OnLeave", function (self)
+    if (GameTooltip:IsOwned(self)) then
+      GameTooltip:Hide();
+    end
+  end);
+  row.collectBtn = collectBtn;
+
+  local nameText = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall");
+  nameText:SetPoint("LEFT", icon, "RIGHT", 8, 0);
+  nameText:SetPoint("RIGHT", collectBtn, "LEFT", -8, 0);
+  nameText:SetJustifyH("LEFT");
+  nameText:SetWordWrap(false);
+  row.nameText = nameText;
+
+  row:EnableMouse(true);
+  row:SetScript("OnEnter", function (self)
+    if (not self.entry) then
+      return;
+    end
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT");
+    GameTooltip:SetText(self.entry.name, 1, 1, 1);
+    GameTooltip:AddLine("ID: " .. tostring(self.entry.id), 0.70, 0.70, 0.70);
+    GameTooltip:AddLine("Status: Kept on Minimap", 0.35, 0.85, 1.0);
     GameTooltip:Show();
   end);
 
@@ -531,9 +612,14 @@ local function createSortWindow ()
   scrollChild:SetSize(366, 100);
   scrollFrame:SetScrollChild(scrollChild);
 
+  removedHeader = scrollChild:CreateFontString(nil, "OVERLAY", "GameFontNormal");
+  removedHeader:SetJustifyH("LEFT");
+  removedHeader:SetTextColor(1.0, 0.82, 0.25);
+  removedHeader:Hide();
+
   local hint = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall");
   hint:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 14, 12);
-  hint:SetText("Up/Down adjusts manual slot order and saves automatically. Ignore requires /reload.");
+  hint:SetText("Up/Down adjusts slot order. Remove puts an icon back on the minimap immediately.");
 
   windowFrame = frame;
   return frame;
@@ -557,6 +643,12 @@ function SortManager:RefreshWindow ()
 
   for _, row in ipairs(rowPool) do
     row:Hide();
+  end
+  for _, row in ipairs(removedRowPool) do
+    row:Hide();
+  end
+  if (removedHeader) then
+    removedHeader:Hide();
   end
 
   local total = #ordered;
@@ -610,20 +702,78 @@ function SortManager:RefreshWindow ()
       end
     end);
 
-    local isIgnored = (FMB.db and FMB.db.blacklist and FMB.db.blacklist[entry.id] == true);
-    row.ignoreBtn:SetText(isIgnored and "Ignored" or "Ignore");
-    row.ignoreBtn:SetEnabled(not isIgnored);
+    row.ignoreBtn:SetText("Remove");
+    row.ignoreBtn:SetEnabled(true);
     row.ignoreBtn:SetScript("OnClick", function ()
-      if (FMB.Collector and FMB.Collector:AddToBlacklist(entry.id)) then
-        FMB:Print("Ignored \"" .. entry.id .. "\". Run /reload to remove it from the drawer.");
-        SortManager:RefreshWindow();
+      if (FMB.Collector) then
+        local ok, releasedLive = FMB.Collector:AddToBlacklist(entry.id);
+        if (ok and releasedLive) then
+          FMB:Print("Returned \"" .. entry.name .. "\" to the minimap.");
+        end
       end
     end);
 
     row:Show();
   end
 
-  scrollChild:SetHeight(math.max(total * 32, 32));
+  local contentHeight = total * 32;
+  local removed = FMB.Collector and FMB.Collector:GetRemovedEntries() or {};
+  if (#removed > 0 and removedHeader) then
+    local headerOffset = contentHeight + (total > 0 and 8 or 0);
+    removedHeader:ClearAllPoints();
+    removedHeader:SetPoint("TOPLEFT", scrollChild, "TOPLEFT", 6, -headerOffset);
+    removedHeader:SetText("Kept on Minimap (" .. #removed .. ")");
+    removedHeader:Show();
+
+    local rowsStart = headerOffset + 22;
+    for j, rem in ipairs(removed) do
+      local row = removedRowPool[j];
+      if (not row) then
+        row = createRemovedRow();
+        removedRowPool[j] = row;
+      end
+
+      row.entry = rem;
+      row:ClearAllPoints();
+      row:SetPoint("TOPLEFT", scrollChild, "TOPLEFT", 0, -(rowsStart + (j - 1) * 32));
+      row:SetPoint("TOPRIGHT", scrollChild, "TOPRIGHT", 0, -(rowsStart + (j - 1) * 32));
+
+      if (j % 2 == 0) then
+        row:SetBackdropColor(0.14, 0.16, 0.22, 0.45);
+      else
+        row:SetBackdropColor(0.09, 0.10, 0.14, 0.45);
+      end
+
+      row.icon:SetTexture(rem.texture or "Interface\\Icons\\INV_Misc_QuestionMark");
+      if (rem.texCoords) then
+        row.icon:SetTexCoord(unpack(rem.texCoords));
+      else
+        row.icon:SetTexCoord(0, 1, 0, 1);
+      end
+
+      if (rem.loaded) then
+        row.icon:SetAlpha(1.0);
+        row.nameText:SetText(rem.name);
+        row.nameText:SetTextColor(0.95, 0.96, 1.0);
+      else
+        row.icon:SetAlpha(0.45);
+        row.nameText:SetText(rem.name .. " |cff888888(not loaded)|r");
+        row.nameText:SetTextColor(0.65, 0.65, 0.68);
+      end
+
+      row.collectBtn:SetScript("OnClick", function ()
+        if (FMB.Collector and FMB.Collector:RemoveFromBlacklist(rem.id)) then
+          FMB:Print("Restored \"" .. rem.name .. "\" to Forever Minimap Button.");
+        end
+      end);
+
+      row:Show();
+    end
+
+    contentHeight = rowsStart + #removed * 32;
+  end
+
+  scrollChild:SetHeight(max(contentHeight, 32));
   if (scrollFrame and scrollFrame.UpdateScrollChildRect) then
     scrollFrame:UpdateScrollChildRect();
   end
